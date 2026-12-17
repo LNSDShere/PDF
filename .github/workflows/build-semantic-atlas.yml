@@ -115,10 +115,28 @@ jobs:
           if X.shape[0] != len(labels):
               raise RuntimeError(f"Label/vector mismatch: {len(labels)} labels, {X.shape[0]} vectors")
 
+          # Read category labels for display only; they do not influence UMAP coordinates.
+          raw_categories = None
+          categories_key = None
+          for ck in ("categories", "category", "groups", "group"):
+              ca = arrays.get(ck)
+              if isinstance(ca, np.ndarray) and ca.ndim == 1 and len(ca) == len(labels):
+                  vals = []
+                  for value in ca.tolist():
+                      if isinstance(value, (bytes, bytearray)):
+                          value = value.decode("utf-8", "replace")
+                      vals.append(str(value))
+                  raw_categories = vals
+                  categories_key = ck
+                  break
+          if raw_categories is None:
+              raw_categories = ["Uncategorized"] * len(labels)
+
           # Keep nonempty labels and remove accidental duplicate rows by retaining first occurrence.
           keep = [i for i, s in enumerate(labels) if s and s.strip()]
           X = X[keep]
           labels = [labels[i].strip() for i in keep]
+          categories = [raw_categories[i] for i in keep]
           seen = set()
           unique = []
           for i, s in enumerate(labels):
@@ -127,6 +145,7 @@ jobs:
                   unique.append(i)
           X = X[unique]
           labels = [labels[i] for i in unique]
+          categories = [categories[i] for i in unique]
           if len(labels) < 4:
               raise RuntimeError(f"Only {len(labels)} usable labeled vectors found")
 
@@ -138,14 +157,20 @@ jobs:
           )
           coords = reducer.fit_transform(X)
           df = pd.DataFrame({
-              "word": labels, "umap_x": coords[:, 0], "umap_y": coords[:, 1],
+              "word": labels, "category": categories,
+              "umap_x": coords[:, 0], "umap_y": coords[:, 1],
               "embedding_dimension": [X.shape[1]] * len(labels)
           })
           df.to_csv("atlas/glm53_umap_cosine_coordinates.csv", index=False)
 
           # Static image: label repulsion makes the word neighborhoods legible.
           fig, ax = plt.subplots(figsize=(24, 20), dpi=180)
-          ax.scatter(coords[:, 0], coords[:, 1], s=12, alpha=0.55)
+          category_names = sorted(set(categories))
+          palette = plt.get_cmap("tab20", max(1, len(category_names)))
+          for category_index, category in enumerate(category_names):
+              idx = np.array([j for j, value in enumerate(categories) if value == category], dtype=int)
+              ax.scatter(coords[idx, 0], coords[idx, 1], s=15, alpha=0.78,
+                         color=palette(category_index), label=category)
           texts = [ax.text(x, y, label, fontsize=5.2) for (x, y), label in zip(coords, labels)]
           adjust_text(texts, ax=ax, arrowprops=dict(arrowstyle="-", lw=0.25, alpha=0.35))
           ax.set_title("GLM-5.3 word embedding map — UMAP / cosine distance", fontsize=18, pad=18)
@@ -154,6 +179,9 @@ jobs:
           ax.set_xticks([])
           ax.set_yticks([])
           ax.grid(False)
+          if len(category_names) <= 24:
+              ax.legend(title="Word category", bbox_to_anchor=(1.01, 1), loc="upper left",
+                        fontsize=7, title_fontsize=8, frameon=False)
           for spine in ax.spines.values():
               spine.set_visible(False)
           fig.tight_layout()
@@ -163,7 +191,8 @@ jobs:
 
           # Interactive view: all labels remain available on hover.
           import plotly.express as px
-          fig = px.scatter(df, x="umap_x", y="umap_y", hover_name="word",
+          fig = px.scatter(df, x="umap_x", y="umap_y", color="category", hover_name="word",
+                           hover_data=["category"],
                            title="GLM-5.3 word embedding map — UMAP / cosine distance")
           fig.update_traces(marker=dict(size=6, opacity=0.75))
           fig.update_layout(template="plotly_white", xaxis_title="UMAP 1", yaxis_title="UMAP 2")
@@ -172,6 +201,8 @@ jobs:
           summary = {
               "archive": path, "matrix_key": matrix_key, "labels_key": labels_key,
               "words_plotted": len(labels), "embedding_dimensions": int(X.shape[1]),
+              "categories_key": categories_key, "category_count": len(set(categories)),
+              "category_sizes": pd.Series(categories).value_counts().to_dict(),
               "metric": "cosine", "projection": "UMAP", "seed": 42,
               "note": "2D UMAP preserves local neighborhoods approximately; global distances and cluster sizes are not exact."
           }
