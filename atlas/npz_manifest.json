@@ -1,0 +1,64 @@
+{
+  "words": {
+    "shape": [
+      703
+    ],
+    "dtype": "object"
+  },
+  "categories": {
+    "shape": [
+      703
+    ],
+    "dtype": "object"
+  },
+  "word_token_ids": {
+    "shape": [
+      703
+    ],
+    "dtype": "object"
+  },
+  "word_vectors": {
+    "shape": [
+      703,
+      6144
+    ],
+    "dtype": "float32"
+  },
+  "word_norms": {
+    "shape": [
+      703
+    ],
+    "dtype": "float64"
+  },
+  "word_row_type": {
+    "shape": [
+      703
+    ],
+    "dtype": "object"
+  },
+  "piece_token_ids": {
+    "shape": [
+      850
+    ],
+    "dtype": "int64"
+  },
+  "piece_vectors": {
+    "shape": [
+      850,
+      6144
+    ],
+    "dtype": "float32"
+  },
+  "piece_norms": {
+    "shape": [
+      850
+    ],
+    "dtype": "float32"
+  },
+  "meta": {
+    "shape": [
+      1
+    ],
+    "dtype": "object"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "archive": "glm53_embedding_vectors.npz",
+  "matrix_key": "word_vectors",
+  "labels_key": "words",
+  "words_plotted": 703,
+  "embedding_dimensions": 6144,
+  "metric": "cosine",
+  "projection": "UMAP",
+  "seed": 42,
+  "note": "2D UMAP preserves local neighborhoods approximately; global distances and cluster sizes are not exact."
+}
