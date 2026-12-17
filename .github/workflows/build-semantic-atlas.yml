@@ -1,0 +1,197 @@
+name: Build GLM-5.3 semantic atlas
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'glm53_embedding_vectors.npz'
+      - '.github/workflows/build-semantic-atlas.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install plotting and embedding tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy matplotlib scikit-learn umap-learn pandas adjustText plotly
+      - name: Inspect archive and build cosine UMAP
+        run: |
+          mkdir -p atlas
+          cat > build_atlas.py <<'PY'
+          import json, os, sys
+          import numpy as np
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          from adjustText import adjust_text
+          import pandas as pd
+          import umap
+
+          path = "glm53_embedding_vectors.npz"
+          z = np.load(path, allow_pickle=True)
+          arrays = {}
+          for k in z.files:
+              try:
+                  a = z[k]
+                  if a.dtype == object and a.shape == ():
+                      try:
+                          obj = a.item()
+                          if isinstance(obj, dict):
+                              for kk, vv in obj.items():
+                                  arrays[str(kk)] = np.asarray(vv)
+                      except Exception:
+                          pass
+                  arrays[k] = a
+              except Exception as e:
+                  arrays[k] = {"load_error": str(e)}
+
+          manifest = {}
+          for k, a in arrays.items():
+              if isinstance(a, dict):
+                  manifest[k] = a
+              else:
+                  manifest[k] = {"shape": list(a.shape), "dtype": str(a.dtype)}
+          with open("atlas/npz_manifest.json", "w") as f:
+              json.dump(manifest, f, indent=2, default=str)
+
+          # Find candidate embedding matrices, favoring 6144-dimensional GLM vectors.
+          mats = []
+          for k, a in arrays.items():
+              if isinstance(a, np.ndarray) and a.ndim == 2 and np.issubdtype(a.dtype, np.number):
+                  mats.append((k, a))
+          if not mats:
+              raise RuntimeError("No numeric 2D array found. Inspect atlas/npz_manifest.json.")
+
+          # Find a text label array and align it to the matrix row count.
+          text_arrays = []
+          for k, a in arrays.items():
+              if isinstance(a, np.ndarray) and a.ndim == 1 and (
+                  a.dtype.kind in "US" or a.dtype == object
+              ):
+                  vals = []
+                  good = True
+                  for v in a.tolist():
+                      if isinstance(v, bytes):
+                          v = v.decode("utf-8", "replace")
+                      if not isinstance(v, str):
+                          good = False
+                          break
+                      vals.append(v)
+                  if good and vals:
+                      text_arrays.append((k, vals))
+
+          selected = None
+          for k, a in mats:
+              for lk, labels in text_arrays:
+                  if len(labels) == a.shape[0]:
+                      score = (100 if a.shape[1] == 6144 else 0) + (30 if any(t in lk.lower() for t in ["word", "label", "token", "text"]) else 0) + min(a.shape[0], 10000)/10000
+                      if selected is None or score > selected[0]:
+                          selected = (score, k, a, lk, labels, False)
+              if len([x for x in text_arrays if len(x[1]) == a.shape[1]]) and a.shape[0] == 6144:
+                  lk, labels = next(x for x in text_arrays if len(x[1]) == a.shape[1])
+                  score = 100 + 30 + min(a.shape[1], 10000)/10000
+                  if selected is None or score > selected[0]:
+                      selected = (score, k, a, lk, labels, True)
+
+          if selected is None:
+              summary = {k: (list(a.shape), str(a.dtype)) for k, a in arrays.items() if isinstance(a, np.ndarray)}
+              raise RuntimeError("Could not align text labels with embedding rows/columns. Arrays: " + json.dumps(summary))
+
+          _, matrix_key, X, labels_key, labels, transposed = selected
+          if transposed:
+              X = X.T
+          X = np.asarray(X, dtype=np.float32)
+          X = np.nan_to_num(X, copy=False)
+          if X.shape[0] != len(labels):
+              raise RuntimeError(f"Label/vector mismatch: {len(labels)} labels, {X.shape[0]} vectors")
+
+          # Keep nonempty labels and remove accidental duplicate rows by retaining first occurrence.
+          keep = [i for i, s in enumerate(labels) if s and s.strip()]
+          X = X[keep]
+          labels = [labels[i].strip() for i in keep]
+          seen = set()
+          unique = []
+          for i, s in enumerate(labels):
+              if s not in seen:
+                  seen.add(s)
+                  unique.append(i)
+          X = X[unique]
+          labels = [labels[i] for i in unique]
+          if len(labels) < 4:
+              raise RuntimeError(f"Only {len(labels)} usable labeled vectors found")
+
+          # UMAP uses cosine distance directly in the original embedding space.
+          reducer = umap.UMAP(
+              n_components=2, metric="cosine", n_neighbors=min(25, len(labels)-1),
+              min_dist=0.12, spread=1.0, random_state=42, transform_seed=42,
+              init="spectral"
+          )
+          coords = reducer.fit_transform(X)
+          df = pd.DataFrame({
+              "word": labels, "umap_x": coords[:, 0], "umap_y": coords[:, 1],
+              "embedding_dimension": [X.shape[1]] * len(labels)
+          })
+          df.to_csv("atlas/glm53_umap_cosine_coordinates.csv", index=False)
+
+          # Static image: label repulsion makes the word neighborhoods legible.
+          fig, ax = plt.subplots(figsize=(24, 20), dpi=180)
+          ax.scatter(coords[:, 0], coords[:, 1], s=12, alpha=0.55)
+          texts = [ax.text(x, y, label, fontsize=5.2) for (x, y), label in zip(coords, labels)]
+          adjust_text(texts, ax=ax, arrowprops=dict(arrowstyle="-", lw=0.25, alpha=0.35))
+          ax.set_title("GLM-5.3 word embedding map — UMAP / cosine distance", fontsize=18, pad=18)
+          ax.set_xlabel("UMAP 1")
+          ax.set_ylabel("UMAP 2")
+          ax.set_xticks([])
+          ax.set_yticks([])
+          ax.grid(False)
+          for spine in ax.spines.values():
+              spine.set_visible(False)
+          fig.tight_layout()
+          fig.savefig("atlas/glm53_umap_cosine.png", bbox_inches="tight")
+          fig.savefig("atlas/glm53_umap_cosine.svg", bbox_inches="tight")
+          plt.close(fig)
+
+          # Interactive view: all labels remain available on hover.
+          import plotly.express as px
+          fig = px.scatter(df, x="umap_x", y="umap_y", hover_name="word",
+                           title="GLM-5.3 word embedding map — UMAP / cosine distance")
+          fig.update_traces(marker=dict(size=6, opacity=0.75))
+          fig.update_layout(template="plotly_white", xaxis_title="UMAP 1", yaxis_title="UMAP 2")
+          fig.write_html("atlas/glm53_umap_cosine.html", include_plotlyjs="cdn")
+
+          summary = {
+              "archive": path, "matrix_key": matrix_key, "labels_key": labels_key,
+              "words_plotted": len(labels), "embedding_dimensions": int(X.shape[1]),
+              "metric": "cosine", "projection": "UMAP", "seed": 42,
+              "note": "2D UMAP preserves local neighborhoods approximately; global distances and cluster sizes are not exact."
+          }
+          with open("atlas/atlas_summary.json", "w") as f:
+              json.dump(summary, f, indent=2)
+          print(json.dumps(summary, indent=2))
+          PY
+          python build_atlas.py
+      - name: Commit atlas outputs to repository
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add atlas
+          git commit -m "Build GLM-5.3 cosine UMAP semantic atlas" || exit 0
+          git push
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glm53-atlas-build
+          path: atlas/
+          if-no-files-found: warn
