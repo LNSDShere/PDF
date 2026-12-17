@@ -195,3 +195,5 @@ jobs:
           name: glm53-atlas-build
           path: atlas/
           if-no-files-found: warn
+
+# Trigger a fresh run after workflow creation.
